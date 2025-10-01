@@ -1,0 +1,146 @@
+---
+- name: Deploy Flask app with Nginx on EC2
+  hosts: webservers
+  become: yes
+  vars:
+    app_dir: /var/www/flaskapp
+    app_file: app.py
+    service_name: flaskapp
+    listen_port: 80
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install required packages
+      apt:
+        name:
+          - python3
+          - python3-pip
+          - python3-venv
+          - nginx
+        state: present
+
+    - name: Install Python dependencies
+      pip:
+        name:
+          - flask
+          - gunicorn
+          - requests
+
+    - name: Create application directory
+      file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0755'
+
+    - name: Deploy Flask app with IMDSv2 support
+      copy:
+        dest: "{{ app_dir }}/{{ app_file }}"
+        content: |
+          import requests
+          from flask import Flask
+
+          app = Flask(__name__)
+
+          def get_metadata(path):
+              try:
+                  token = requests.put(
+                      "http://169.254.169.254/latest/api/token",
+                      headers={"X-aws-ec2-metadata-token-ttl-seconds": "21600"},
+                      timeout=1
+                  ).text
+
+                  response = requests.get(
+                      f"http://169.254.169.254/latest/meta-data/{path}",
+                      headers={"X-aws-ec2-metadata-token": token},
+                      timeout=1
+                  )
+                  return response.text
+              except Exception:
+                  return "Unavailable"
+
+          @app.route("/")
+          def index():
+              hostname = get_metadata("hostname")
+              local_ip = get_metadata("local-ipv4")
+              public_ip = get_metadata("public-ipv4")
+
+              return f"""
+              <h1 style="color: blue; text-align: center;">Welcome here!</h1>
+              <h2 style="color: blue; text-align: center;">This server was created and managed by Paul Adegoke</h2>
+              <p style="color: blue; text-align: center;"><b>Here is the details of the server you are interacting with now</p>
+              <p style="color: blue; text-align: center;"><b>Public IP:</b> {public_ip}</p>
+              """
+
+          if __name__ == "__main__":
+              app.run(host="0.0.0.0", port=80)
+
+      notify: Restart Gunicorn
+
+    - name: Create systemd service for Gunicorn
+      copy:
+        dest: /etc/systemd/system/{{ service_name }}.service
+        content: |
+          [Unit]
+          Description=Gunicorn instance to serve Flask app
+          After=network.target
+
+          [Service]
+          User=www-data
+          Group=www-data
+          WorkingDirectory={{ app_dir }}
+          ExecStart=/usr/bin/env gunicorn --workers 3 --bind unix:{{ app_dir }}/{{ service_name }}.sock -m 007 {{ app_file.split('.')[0] }}:app
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart Gunicorn
+
+    - name: Configure Nginx to proxy to Gunicorn
+      copy:
+        dest: /etc/nginx/sites-available/{{ service_name }}
+        content: |
+          server {
+              listen {{ listen_port }};
+              server_name _;
+
+              location / {
+                  include proxy_params;
+                  proxy_pass http://unix:{{ app_dir }}/{{ service_name }}.sock;
+              }
+          }
+      notify: Reload Nginx
+
+    - name: Enable Nginx site
+      file:
+        src: /etc/nginx/sites-available/{{ service_name }}
+        dest: /etc/nginx/sites-enabled/{{ service_name }}
+        state: link
+      notify: Reload Nginx
+
+    - name: Remove default Nginx site
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload Nginx
+
+    - name: Ensure Gunicorn service is enabled and started
+      systemd:
+        name: "{{ service_name }}"
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart Gunicorn
+      systemd:
+        name: "{{ service_name }}"
+        state: restarted
+        daemon_reload: yes
+
+    - name: Reload Nginx
+      systemd:
+        name: nginx
+        state: reloaded

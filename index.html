@@ -1,0 +1,37 @@
+import requests
+from flask import Flask
+
+app = Flask(__name__)
+
+def get_metadata(path):
+    try:
+        token = requests.put(
+            "http://169.254.169.254/latest/api/token",
+            headers={"X-aws-ec2-metadata-token-ttl-seconds": "21600"},
+            timeout=1
+        ).text
+
+        response = requests.get(
+            f"http://169.254.169.254/latest/meta-data/{path}",
+            headers={"X-aws-ec2-metadata-token": token},
+            timeout=1
+        )
+        return response.text
+    except Exception:
+        return "Unavailable"
+
+@app.route("/")
+def index():
+    hostname = get_metadata("hostname")
+    local_ip = get_metadata("local-ipv4")
+    public_ip = get_metadata("public-ipv4")
+
+    return f"""
+    <h1 style="color: blue; text-align: center;">Welcome here!</h1>
+    <h2 style="color: blue; text-align: center;">This server was created and managed by Paul Adegoke</h2>
+    <p style="color: blue; text-align: center;"><b>Here is the details of the server you are interacting with now</p>
+    <p style="color: blue; text-align: center;"><b>Public IP:</b> {public_ip}</p>
+    """
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=80)
